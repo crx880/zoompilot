@@ -1,11 +1,11 @@
-# Use the zoompilot opendbc fork. Changes to this file make submodule sync refresh
+# Use the hosted fork's opendbc repository. Changes to this file make submodule sync refresh
 # legacy URLs.
 [submodule "panda"]
   path = panda
   url = https://github.com/zoompilot/panda.git
 [submodule "opendbc"]
   path = opendbc_repo
-  url = https://github.com/zoompilot/opendbc.git
+  url = ../opendbc.git
 [submodule "jetlink"]
   path = jetlink_repo
   url = https://github.com/zoompilot/jetlink.git
