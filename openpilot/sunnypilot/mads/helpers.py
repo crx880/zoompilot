@@ -54,6 +54,10 @@ def set_alternative_experience(CP: structs.CarParams, CP_SP: structs.CarParamsSP
 
 
 def set_car_specific_params(CP: structs.CarParams, CP_SP: structs.CarParamsSP, params: Params):
+  if CP.carFingerprint == "RAM_1500_5TH_GEN":
+    CP.steerActuatorDelay = float(params.get("RamDtSteerActuatorDelay", return_default=True))
+    CP.maxLateralAccel = float(params.get("RamDtMaxLatAccel", return_default=True))
+
   if CP.brand == "hyundai":
     # TODO-SP: This should be separated from MADS module for future implementations
     #          Use "HyundaiLongitudinalMainCruiseToggleable" param

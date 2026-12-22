@@ -4,6 +4,7 @@ from opendbc.car.chrysler.values import CAR
 from opendbc.car.common.conversions import Conversions as CV
 from openpilot.selfdrive.car.car_events import CarEvents
 from openpilot.sunnypilot.selfdrive.car.car_specific import CarSpecificEventsSP
+from openpilot.sunnypilot.mads.helpers import set_car_specific_params
 from openpilot.sunnypilot.selfdrive.car.tests.fakes import FakeParams
 
 EventName = log.OnroadEvent.EventName
@@ -46,3 +47,15 @@ def test_ram_dt_below_steer_speed_only_below_min_steer_speed():
     cs_prev = CS
 
   assert results == [True, False, False, False]
+
+
+def test_ram_dt_lateral_param_overrides():
+  CP = structs.CarParams()
+  CP.brand = 'chrysler'
+  CP.carFingerprint = CAR.RAM_1500_5TH_GEN
+  CP.steerActuatorDelay = 0.2
+  CP.maxLateralAccel = 2.0
+  CP_SP = structs.CarParamsSP()
+  set_car_specific_params(CP, CP_SP, FakeParams(RamDtSteerActuatorDelay=0.16, RamDtMaxLatAccel=1.9))
+  assert abs(CP.steerActuatorDelay - 0.16) < 1e-6
+  assert abs(CP.maxLateralAccel - 1.9) < 1e-6
