@@ -8,7 +8,6 @@ See the LICENSE.md file in the root directory for more details.
 from openpilot.cereal import log, custom
 from opendbc.car import structs
 
-from opendbc.car.chrysler.values import RAM_DT
 from opendbc.car.mazda.values import MazdaFlags, radar_teardown
 from openpilot.selfdrive.selfdrived.events import Events
 from openpilot.sunnypilot.mads.mads import SET_SPEED_BUTTONS
@@ -22,7 +21,6 @@ EventName = log.OnroadEvent.EventName
 EPS_FLASH_LOCK_KEY = "EpsFlashLock"    # sunnypilot/system/eps_flash: a flash or restore not finished
 EventNameSP = custom.OnroadEventSP.EventName
 EventNameZP = custom.OnroadEventZP.EventName
-GearShifter = structs.CarState.GearShifter
 StockEcuState = custom.CarStateZP.StockEcuState
 RaceRead = custom.CarStateZP.RaceRead
 ButtonType = structs.CarState.ButtonEvent.Type
@@ -59,7 +57,6 @@ class CarSpecificEventsSP:
     self.CP = CP
     self.CP_SP = CP_SP
 
-    self.low_speed_alert = False
     self.cruise_prev = False
     self.driver_cancel_frames = 0
     self.stock_ecu_prev = StockEcuState.notNeeded
@@ -80,22 +77,7 @@ class CarSpecificEventsSP:
   def update(self, CS: structs.CarState, events: Events, CS_SP, mads_enabled_toggle: bool = False, mads_enabled: bool = False):
     events_sp = CarEventsSP()
 
-    if self.CP.brand == 'chrysler':
-      if self.CP.carFingerprint in RAM_DT:
-        # remove belowSteerSpeed event from CarSpecificEvents as RAM_DT uses a different logic
-        if events.has(EventName.belowSteerSpeed):
-          events.remove(EventName.belowSteerSpeed)
-
-        # TODO-SP: use if/elif to have the gear shifter condition takes precedence over the speed condition
-        # TODO-SP: add 1 m/s hysteresis
-        if CS.vEgo >= self.CP.minEnableSpeed:
-          self.low_speed_alert = False
-        if self.CP.minEnableSpeed >= 14.5 and CS.gearShifter != GearShifter.drive:
-          self.low_speed_alert = True
-      if self.low_speed_alert:
-        events.add(EventName.belowSteerSpeed)
-
-    elif self.CP.brand == 'toyota':
+    if self.CP.brand == 'toyota':
       if self.CP.openpilotLongitudinalControl:
         if CS.cruiseState.standstill and not CS.brakePressed and self.CP_SP.enableGasInterceptor:
           if events.has(EventName.resumeRequired):

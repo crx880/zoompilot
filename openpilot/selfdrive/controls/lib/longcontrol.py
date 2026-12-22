@@ -11,7 +11,8 @@ LongCtrlState = car.CarControl.Actuators.LongControlState
 
 
 def long_control_state_trans(CP_SP, active, long_control_state,
-                             should_stop, brake_pressed, cruise_standstill):
+                             should_stop, brake_pressed, cruise_standstill,
+                             starting_state=False, v_ego=0.0, v_ego_starting=0.5):
   # Gas Interceptor
   cruise_standstill = cruise_standstill and not CP_SP.enableGasInterceptor
 
@@ -24,13 +25,29 @@ def long_control_state_trans(CP_SP, active, long_control_state,
 
   else:
     if long_control_state == LongCtrlState.off:
-      if not starting_condition:
+      if starting_state:
+        if should_stop or brake_pressed:
+          long_control_state = LongCtrlState.stopping
+        elif cruise_standstill:
+          long_control_state = LongCtrlState.starting
+        else:
+          long_control_state = LongCtrlState.pid
+      elif not starting_condition:
         long_control_state = LongCtrlState.stopping
       else:
         long_control_state = LongCtrlState.pid
 
     elif long_control_state == LongCtrlState.stopping:
-      if starting_condition:
+      if starting_state:
+        if not should_stop and not brake_pressed:
+          long_control_state = LongCtrlState.starting if cruise_standstill else LongCtrlState.pid
+      elif starting_condition:
+        long_control_state = LongCtrlState.pid
+
+    elif long_control_state == LongCtrlState.starting:
+      if should_stop or brake_pressed:
+        long_control_state = LongCtrlState.stopping
+      elif v_ego >= v_ego_starting:
         long_control_state = LongCtrlState.pid
 
     elif long_control_state == LongCtrlState.pid:
@@ -58,7 +75,10 @@ class LongControl:
 
     self.long_control_state = long_control_state_trans(self.CP_SP, active, self.long_control_state,
                                                        should_stop, CS.brakePressed,
-                                                       CS.cruiseState.standstill)
+                                                       CS.cruiseState.standstill,
+                                                       starting_state=self.CP.deprecated.startingState,
+                                                       v_ego=CS.vEgo,
+                                                       v_ego_starting=self.CP.deprecated.vEgoStarting)
     if self.long_control_state == LongCtrlState.off:
       self.reset()
       output_accel = 0.
