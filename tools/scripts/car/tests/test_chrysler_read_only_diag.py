@@ -55,12 +55,15 @@ def test_redact_identifiers_hides_vin_by_default_and_keeps_alias_redacted():
     "0xF190": {"name": "VIN", "hex": vin, "ascii": "1C6SRFHM8NN441529", "length": 17},
     "0xF1A0": {"name": "VARIANT", "hex": vin, "ascii": "1C6SRFHM8NN441529", "length": 17},
     "0xF132": {"name": "SW", "hex": "36383535323738384143", "ascii": "68552788AC", "length": 10},
+    "0xF113": {"name": "VIN_FRAGMENT", "hex": "ff3835323533393641424e343431353239", "ascii": "\xff8525396ABN441529", "length": 16},
   }
   redacted = _redact_identifiers(identifiers)
   assert redacted["0xF190"]["redacted"] is True
   assert redacted["0xF190"]["hex"] == "<redacted VIN>"
   assert redacted["0xF190"]["ascii"] == "<redacted VIN>"
   assert redacted["0xF1A0"]["redacted"] is True
+  assert redacted["0xF113"]["redacted"] is True
+  assert redacted["0xF113"]["hex"] == "<redacted VIN>"
   assert redacted["0xF132"] == identifiers["0xF132"]
   assert identifiers["0xF190"]["hex"] == vin
 

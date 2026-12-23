@@ -131,11 +131,24 @@ def _redact_identifiers(identifiers, include_vin=False, vin_hex=None):
   """Return a copy with VIN-bearing DIDs redacted unless include_vin is set."""
   if vin_hex is None:
     vin_hex = (identifiers.get("0xF190") or {}).get("hex")
+  vin_ascii = ""
+  if vin_hex:
+    try:
+      vin_ascii = bytes.fromhex(vin_hex).decode("ascii", "ignore")
+    except ValueError:
+      vin_ascii = ""
+  vin_fragment = vin_ascii[-7:] if len(vin_ascii) >= 7 else ""
+  vin_fragment_hex = vin_fragment.encode("ascii").hex() if vin_fragment else ""
   out = {}
   for did, entry in identifiers.items():
     redacted = dict(entry)
     is_vin_did = str(did).upper() == "0XF190"
-    same_as_vin = bool(vin_hex and redacted.get("hex") == vin_hex)
+    payload_hex = str(redacted.get("hex", ""))
+    payload_ascii = str(redacted.get("ascii", ""))
+    same_as_vin = bool(
+      (vin_hex and payload_hex == vin_hex)
+      or (vin_fragment and (vin_fragment in payload_ascii or vin_fragment_hex in payload_hex))
+    )
     if not include_vin and (is_vin_did or same_as_vin) and "hex" in redacted:
       redacted["redacted"] = True
       redacted["hex"] = REDACTED_VIN
