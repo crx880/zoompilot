@@ -35,6 +35,8 @@ DEFAULT_DIDS = (
   0xF187, 0xF188, 0xF189, 0xF18A, 0xF18C, 0xF190, 0xF191, 0xF192, 0xF193, 0xF194,
   0xF195, 0xF197, 0xD100, 0xD111, 0xF1A0, 0xF1A1, 0xF1A2, 0xF1A3,
 )
+PROBE_DIDS = tuple(range(0xF100, 0xF200)) + (0x2000, 0xD100, 0xD111)
+REDACTED_VIN = "<redacted VIN>"
 KNOWN_DID_NAMES = {
   0xF111: "BOOT_OR_CHRYSLER_F111",
   0xF132: "CHRYSLER_SOFTWARE_VERSION",
@@ -120,21 +122,57 @@ def _read_dids(client, dids):
   return out
 
 
-def _b1_crc_candidates(dtcs):
-  """Return DTC records that look associated with message/CRC 0xB1."""
-  result = []
-  for dtc in dtcs:
-    code = str(dtc.get("code", "")).upper()
+def _u_code_records(dtcs):
+  """Return all U-code records (Stellantis lost-message/CRC/plausibility faults)."""
+  return [dtc for dtc in dtcs if str(dtc.get("code", "")).upper().startswith("U")]
+
+
+def _redact_identifiers(identifiers, include_vin=False, vin_hex=None):
+  """Return a copy with VIN-bearing DIDs redacted unless include_vin is set."""
+  if vin_hex is None:
+    vin_hex = (identifiers.get("0xF190") or {}).get("hex")
+  out = {}
+  for did, entry in identifiers.items():
+    redacted = dict(entry)
+    is_vin_did = str(did).upper() == "0XF190"
+    same_as_vin = bool(vin_hex and redacted.get("hex") == vin_hex)
+    if not include_vin and (is_vin_did or same_as_vin) and "hex" in redacted:
+      redacted["redacted"] = True
+      redacted["hex"] = REDACTED_VIN
+      redacted["ascii"] = REDACTED_VIN
+    out[did] = redacted
+  return out
+
+
+def _probe_dids(client, dids=PROBE_DIDS):
+  """Scan read-only DIDs and keep positive 0x62 payloads plus error counts."""
+  result = {
+    "scanned": len(dids),
+    "positive": {},
+    "negative_or_unsupported": 0,
+    "timeout": 0,
+  }
+  for did in dids:
     try:
-      raw = bytes.fromhex(dtc.get("raw_hex", ""))[:3]
-    except ValueError:
-      raw = b""
-    if "B1" in code or 0xB1 in raw:
-      result.append(dtc)
+      payload = client.read_data_by_identifier(did)
+    except Exception as e:
+      if "timeout" in str(e).lower():
+        result["timeout"] += 1
+      else:
+        result["negative_or_unsupported"] += 1
+      continue
+    key = f"0x{did:04X}"
+    result["positive"][key] = {
+      "name": _did_name(did),
+      "hex": payload.hex(),
+      "ascii": payload.decode("ascii", "replace").strip("\x00 "),
+      "length": len(payload),
+    }
   return result
 
 
-def _capture_ecu(panda, label, tx_addr, rx_offset, bus, dids, clear_dtc, timeout):
+def _capture_ecu(panda, label, tx_addr, rx_offset, bus, dids, clear_dtc, timeout,
+                 include_vin=False, probe=False, probe_timeout=0.25):
   rx_addr = uds.get_rx_addr_for_tx_addr(tx_addr, rx_offset)
   capture = {
     "label": label,
@@ -161,7 +199,19 @@ def _capture_ecu(panda, label, tx_addr, rx_offset, bus, dids, clear_dtc, timeout
       capture["clear_dtc"] = {"attempted": True, "ok": True}
     except Exception as e:
       capture["clear_dtc"] = {"attempted": True, "ok": False, "error": str(e)}
-  capture["identifiers"] = _read_dids(client, dids)
+  raw_identifiers = _read_dids(client, dids)
+  raw_vin = (raw_identifiers.get("0xF190") or {}).get("hex")
+  capture["identifiers"] = _redact_identifiers(raw_identifiers, include_vin=include_vin, vin_hex=raw_vin)
+  if probe:
+    probe_client = _client(panda, tx_addr, rx_offset, bus, probe_timeout)
+    try:
+      probe_client.diagnostic_session_control(SESSION_TYPE.EXTENDED_DIAGNOSTIC)
+    except Exception as e:
+      capture["did_probe"] = {"error": str(e)}
+    else:
+      probe_result = _probe_dids(probe_client)
+      probe_result["positive"] = _redact_identifiers(probe_result["positive"], include_vin=include_vin, vin_hex=raw_vin)
+      capture["did_probe"] = probe_result
   return capture
 
 
@@ -185,10 +235,10 @@ def _print_capture(ecu: dict):
       print("    status availability:", " ".join(availability))
     for rec in dtcs["records"]:
       print(f"    {rec['code']} {' '.join(rec['status'])}  raw={rec['raw_hex']}")
-  b1 = _b1_crc_candidates(dtcs.get("records", []))
-  print(f"  B1/0xB1 CRC DTC candidates: {len(b1)}")
-  for rec in b1:
-    print(f"    {rec['code']} raw={rec['raw_hex']}")
+  u_codes = _u_code_records(dtcs.get("records", []))
+  print(f"  U-code summary ({len(u_codes)}):")
+  for rec in u_codes:
+    print(f"    {rec['code']} {' '.join(rec['status'])}  raw={rec['raw_hex']}")
   clear = ecu.get("clear_dtc")
   if clear:
     print(f"  DTC clear: {'ok' if clear.get('ok') else clear.get('error')}")
@@ -198,6 +248,16 @@ def _print_capture(ecu: dict):
       print(f"    {did} ({entry['name']}): unavailable ({entry['error']})")
     else:
       print(f"    {did} ({entry['name']}): {entry['hex']}  {entry.get('ascii', '')}")
+  probe = ecu.get("did_probe")
+  if probe:
+    print("  DID probe:")
+    if probe.get("error"):
+      print(f"    unavailable: {probe['error']}")
+    else:
+      print(f"    scanned={probe.get('scanned')} positive={len(probe.get('positive', {}))} "
+            + f"negative={probe.get('negative_or_unsupported')} timeout={probe.get('timeout')}")
+      for did, entry in probe.get("positive", {}).items():
+        print(f"    {did} ({entry['name']}): {entry['hex']}  {entry.get('ascii', '')}")
 
 
 def diff_captures(baseline: dict, candidate: dict) -> dict:
@@ -270,6 +330,10 @@ def main():
   parser.add_argument("--rx-offset", type=lambda x: int(x, 0), default=DEFAULT_RX_OFFSET)
   parser.add_argument("--did", type=lambda x: int(x, 0), action="append", dest="dids")
   parser.add_argument("--timeout", type=float, default=1.0, help="UDS response timeout in seconds")
+  parser.add_argument("--include-vin", action="store_true", help="keep raw VIN instead of redacting 0xF190/aliases")
+  parser.add_argument("--probe-dids", action="store_true", help="read-only scan of FCA/Stellantis F100-F1FF, 2000, D100 candidates")
+  parser.add_argument("--probe-ecu", choices=("eps", "dasm", "both"), default="eps", help="ECU to scan with --probe-dids")
+  parser.add_argument("--probe-timeout", type=float, default=0.25, help="short read timeout for --probe-dids")
   parser.add_argument("--save-json", type=Path, help="save full DTC/DID capture as JSON")
   parser.add_argument("--diff", nargs=2, metavar=("BASELINE_JSON", "CANDIDATE_JSON"), help="compare two saved JSON captures")
   parser.add_argument("--clear-dtc", action="store_true", help="clear DTCs after reading them")
@@ -294,22 +358,28 @@ def main():
     "generated_at": datetime.now(UTC).isoformat(),
     "bus": args.bus,
     "rx_offset": args.rx_offset,
+    "include_vin": args.include_vin,
     "dids": [f"0x{d:04X}" for d in dids],
     "ecus": {},
-    "b1_crc_candidates": [],
+    "u_codes": [],
   }
 
   for label, tx_addr in (("DASM/fwdRadar", args.dasm), ("EPS", args.eps)):
-    ecu = _capture_ecu(panda, label, tx_addr, args.rx_offset, args.bus, dids, args.clear_dtc, args.timeout)
+    probe = args.probe_dids and (
+      args.probe_ecu == "both"
+      or (args.probe_ecu == "eps" and label == "EPS")
+      or (args.probe_ecu == "dasm" and label == "DASM/fwdRadar")
+    )
+    ecu = _capture_ecu(panda, label, tx_addr, args.rx_offset, args.bus, dids, args.clear_dtc, args.timeout,
+                       include_vin=args.include_vin, probe=probe, probe_timeout=args.probe_timeout)
     capture["ecus"][label] = ecu
     _print_capture(ecu)
-    for rec in _b1_crc_candidates((ecu.get("dtcs") or {}).get("records", [])):
-      capture["b1_crc_candidates"].append({"ecu": label, **rec})
+    for rec in _u_code_records((ecu.get("dtcs") or {}).get("records", [])):
+      capture["u_codes"].append({"ecu": label, **rec})
 
-  if capture["b1_crc_candidates"]:
-    print(f"\nB1/0xB1 CRC DTCs present: {len(capture['b1_crc_candidates'])}")
-  else:
-    print("\nNo B1/0xB1 CRC DTC candidates captured.")
+  print(f"\nU-code summary ({len(capture['u_codes'])}):")
+  for rec in capture["u_codes"]:
+    print(f"  {rec['ecu']} {rec['code']} {' '.join(rec['status'])} raw={rec['raw_hex']}")
   if args.save_json:
     args.save_json.write_text(json.dumps(capture, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"Saved JSON capture: {args.save_json}")

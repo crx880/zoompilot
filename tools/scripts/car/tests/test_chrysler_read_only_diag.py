@@ -3,7 +3,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from chrysler_read_only_diag import _b1_crc_candidates, diff_captures
+from chrysler_read_only_diag import _redact_identifiers, _u_code_records, diff_captures
 
 
 def test_diff_captures_reports_changed_and_missing_dids():
@@ -39,11 +39,31 @@ def test_diff_captures_reports_changed_and_missing_dids():
   assert "0xF187" not in by_did
 
 
-def test_b1_crc_candidates_detects_b1_codes_and_raw_bytes():
+def test_u_code_records_reports_all_stellantis_u_codes():
   dtcs = [
-    {"code": "B1001", "raw_hex": "810100"},
-    {"code": "U0100", "raw_hex": "c10100"},
-    {"code": "P0000", "raw_hex": "00b100"},
+    {"code": "C14a692", "raw_hex": "54a69228"},
+    {"code": "U040100", "raw_hex": "c4010020"},
+    {"code": "U148a00", "raw_hex": "d48a0020"},
+    {"code": "P000000", "raw_hex": "00000050"},
   ]
-  found = _b1_crc_candidates(dtcs)
-  assert [d["code"] for d in found] == ["B1001", "P0000"]
+  assert [d["code"] for d in _u_code_records(dtcs)] == ["U040100", "U148a00"]
+
+
+def test_redact_identifiers_hides_vin_by_default_and_keeps_alias_redacted():
+  vin = "314336535246484d384e4e343431353239"
+  identifiers = {
+    "0xF190": {"name": "VIN", "hex": vin, "ascii": "1C6SRFHM8NN441529", "length": 17},
+    "0xF1A0": {"name": "VARIANT", "hex": vin, "ascii": "1C6SRFHM8NN441529", "length": 17},
+    "0xF132": {"name": "SW", "hex": "36383535323738384143", "ascii": "68552788AC", "length": 10},
+  }
+  redacted = _redact_identifiers(identifiers)
+  assert redacted["0xF190"]["redacted"] is True
+  assert redacted["0xF190"]["hex"] == "<redacted VIN>"
+  assert redacted["0xF190"]["ascii"] == "<redacted VIN>"
+  assert redacted["0xF1A0"]["redacted"] is True
+  assert redacted["0xF132"] == identifiers["0xF132"]
+  assert identifiers["0xF190"]["hex"] == vin
+
+  raw = _redact_identifiers(identifiers, include_vin=True)
+  assert raw["0xF190"]["hex"] == vin
+  assert "redacted" not in raw["0xF190"]

@@ -44,7 +44,8 @@ recomputation) and `d91615d` fixes intact.
 `tools/scripts/car/analyze_ram_dt_lowspeed.py` reads local rlog segments or
 openpilot route/segment identifiers and correlates:
 
-- `0xA3` (`DAS_5` on bus 2) raw payloads and byte 3 (`00`/`01`/`02`)
+- `0xA3` (`DAS_5` on bus 2) raw payloads, byte 0 bit 2 (`0x18` vs `0x1c`), byte 3,
+  and byte 6 bit 3 (`0x00` vs `0x08`)
 - `0xA4` `EPS_3.Activation_Status`, `DASM_FAULT`, `Driver_Override`, `Hands_on_Wheel`
 - `0xA6` `LKAS_COMMAND.STEERING_TORQUE` / `LKAS_CONTROL_BIT`
 - `0x31` `EPS_2` (`COLUMN_TORQUE`, `LKAS_STATE`, `AUTO_PARK_HAS_CONTROL_2`)
@@ -62,10 +63,17 @@ python3 tools/scripts/car/analyze_ram_dt_lowspeed.py route/segment --format json
 
 The script is read-only. Compare saved JSON/Markdown summaries before and after future
 TJA probes to see whether any companion bit changed at the 2.7–2.9 m/s boundary.
-The analyzer explicitly decodes byte 0 bit 2 (`0x18` vs `0x1c`, DBC `FCW_STATE`) and
-byte 3 (`0..3`, DBC `SET_SPEED_KPH`) in `a3.states`, `a3.byte3_transitions`, and
+The analyzer explicitly decodes byte 0 bit 2 (`0x18` vs `0x1c`, DBC `FCW_STATE`),
+byte 3 (`0..3`, DBC `SET_SPEED_KPH`), and byte 6 bit 3 (`0x00 <-> 0x08`, which tracks
+byte 0 bit 2 in `0000007e`) in `a3.states`, `a3.byte3_transitions`, and
 `a3.prefix_counts`; parse `18000000` / `1c000003` through those fields rather than
 assuming they are speed or TJA commands.
+
+The `0xA3` byte-3 values in `0000007b` (`0x12..0x14` = `18..20`, `0x2f..0x31` =
+`47..49`) versus `0000007e` (`0..3`) are consistent with the DBC `SET_SPEED_KPH`
+field (about 12 and 30 mph set-speed values) rather than a low-speed EPS steering
+gate: `0000007b` showed no steering acceptance below the 2.7–2.9 m/s EPS cutout, and
+the `0000007e` `byte3=3` payloads still had `EPS_3.Activation_Status=0`.
 
 ## Read-only UDS/SGW diagnostics
 
@@ -80,8 +88,12 @@ OBD2 on bus 0 with the SGW bypass cable. It requires `pandad` stopped and uses:
 
 Default DIDs include `F111`, `F132`, `F170`, `F180`–`F197` standard identifiers,
 `D100`, `D111`, and variant candidates `F1A0`–`F1A3`. Add arbitrary IDs with repeated
-`--did 0xXXXX` options. The script never writes firmware or coding data; only
-`--clear-dtc` is an explicit write-like action.
+`--did 0xXXXX` options. `--probe-dids` performs a strictly read-only scan of
+`F100`–`F1FF`, `0x2000`, `D100`, and `D111` candidates with a short timeout (default
+EPS target; `--probe-ecu` selects DASM/both). VIN (`F190` and any alias with the same
+payload) is redacted in saved JSON by default; `--include-vin` is required to retain
+it. The script never writes firmware or coding data; only `--clear-dtc` is an explicit
+write-like action.
 
 Capture and compare variant bytes:
 
@@ -92,9 +104,10 @@ python3 tools/scripts/car/chrysler_read_only_diag.py --diff eps_old_6831.json ep
 ```
 
 The capture JSON contains per-ECU DTC records, status availability, tester-present
-result, identifier bytes/ASCII, and an explicit `B1/0xB1 CRC DTC candidates` list.
-After `7c93082`, capture both ECUs and confirm that this list is empty; inspect the
-complete DTC list as well for any remaining bad-CRC `0xB1` records from before the fix.
+result, identifier bytes/ASCII, and an explicit `U-code summary` for both ECUs.
+Stellantis CAN `0xB1` CRC/counter/lost-message faults are `U`-codes (e.g. `U04xx` /
+`U14xx`), not ISO Body `B1xxx` codes; inspect all U-codes alongside the full raw DTC
+list after `7c93082` for any remaining bad-CRC or plausibility faults.
 
 Live capture on comma4 (`/data/ram_dt_diag_68552788AC.json`, local copy
 `~/Downloads/ram_dt_diag_68552788AC.json`):
