@@ -335,7 +335,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"MazdaEpsAngleMode", {PERSISTENT | BACKUP, BOOL, "1"}},  // angle EPS: steer by angle (1) or by torque as on stock (0), read at car start
     {"MazdaRadarMode", {PERSISTENT | BACKUP, INT, "0"}},  // alpha long: silence the radar over UDS (0) or race it (1), read at car start
     {"MazdaTjaButton", {PERSISTENT | BACKUP, BOOL, "0"}},
-    {"RamDtSteerActuatorDelay", {PERSISTENT | BACKUP, FLOAT, "0.16"}},  // RAM DT lateral delay sweep: 0.14-0.18 vs 0.20 s
+    {"RamDtSteerActuatorDelay", {PERSISTENT | BACKUP, FLOAT, "0.16"}},  // RAM DT lateral delay sweep: 0.16-0.24 s (A/B 0.16 vs 0.20-0.22 s)
     {"RamDtMaxLatAccel", {PERSISTENT | BACKUP, FLOAT, "2.0"}},  // RAM DT planner lateral accel ceiling sweep inside 350 cap
     {"ModelManager_CarryOver", {PERSISTENT, JSON}},  // model picks waiting to be re-queued after a selector bump (models/default_bootstrap.py)
     {"OffroadModeRequested", {CLEAR_ON_MANAGER_START, BOOL}},

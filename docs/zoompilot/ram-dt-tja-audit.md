@@ -1,15 +1,147 @@
-# RAM 1500 (DT) lateral A/B and TJA/EPS audit
+# RAM 1500 (DT) lateral A/B, low-speed CAN audit, and TJA/EPS decision tree
 
-## Lateral A/B controls (inside existing safety caps)
+## Safety envelope
 
 `chrysler.h` steering limits remain unchanged: `max_torque=350`, `max_rate_up=6`,
 `max_rate_down=6`, `max_rt_delta=112`, `max_torque_error=80`. `values.py` keeps
-`STEER_MAX=350`.
+`STEER_MAX=350`. No speed/odometer spoofing, no EPS/panda protection bypass, and no
+unverified `LKAS_CONTROL_BIT` values on-road by default. Keep `7c93082` (`0xB1` CRC-8
+recomputation) and `d91615d` fixes intact.
 
-Reversible parameters for a test drive:
+## Verified baseline (route `0000007c`, EPS FW `68552788AC`)
 
-- `RamDtSteerActuatorDelay`: default `0.16` s; sweep candidates `0.14`, `0.16`, `0.18`,
-  baseline `0.20` s.
+- Truck EPS firmware is `68552788AC` (`> 6831`). `opendbc/car/chrysler/interface.py:85`
+  only sets `minSteerSpeed = 0.` when `b"68" < fw.fwVersion[:4] <= b"6831"`.
+- Openpilot transmitted `LKAS_CONTROL_BIT = 2` (`LKAS`) on `34,323 / 34,323` active
+  frames; zero frames of `ctrl=3` (`ABSD`) or `ctrl=4` (`TJA`).
+- Across 18 `EPS_3` (`0xA4`) `Activation_Status` transitions, EPS dropped `2 -> 0` at
+  `2.69–2.76 m/s` (`6.0–6.2 mph`) and re-engaged `0 -> 2` at `2.82–2.87 m/s`
+  (`6.3–6.4 mph`). Below `2.65 m/s`, `284 / 284` frames with `|cmd| > 100`
+  (`p50=127`) stayed refused at `act_status=0` with zero `DASM_FAULT`, zero
+  `Driver_Override`, and `EPS_2.AUTO_PARK_HAS_CONTROL_2 = 0`.
+- Bus-2 `0xA3` observed three payloads: `1c000000` (`35,089`), `1c000001` (`3,575`),
+  and `1c000002` (`336`).
+
+## Low-speed CAN correlation tool
+
+`tools/scripts/car/analyze_ram_dt_lowspeed.py` reads local rlog segments or
+openpilot route/segment identifiers and correlates:
+
+- `0xA3` (`DAS_5` on bus 2) raw payloads and byte 3 (`00`/`01`/`02`)
+- `0xA4` `EPS_3.Activation_Status`, `DASM_FAULT`, `Driver_Override`, `Hands_on_Wheel`
+- `0xA6` `LKAS_COMMAND.STEERING_TORQUE` / `LKAS_CONTROL_BIT`
+- `0x31` `EPS_2` (`COLUMN_TORQUE`, `LKAS_STATE`, `AUTO_PARK_HAS_CONTROL_2`)
+- `0xFA` `DAS_6`, `0x99` `DAS_3`
+- vehicle speed (`carState.vEgo`), gear, and brake
+
+It reports EPS transition speeds and hysteresis, exact low-speed refusal counts,
+`0xA3` byte-3 state/transition summaries, and candidate companion bits that change near
+EPS transitions, standstill, or Park/Drive changes. Example:
+
+```bash
+python3 tools/scripts/car/analyze_ram_dt_lowspeed.py path/to/rlog.zst --format markdown
+python3 tools/scripts/car/analyze_ram_dt_lowspeed.py route/segment --format json --output summary.json
+```
+
+The script is read-only. Compare saved JSON/Markdown summaries before and after future
+TJA probes to see whether any companion bit changed at the 2.7–2.9 m/s boundary.
+Note that the RAM DT DBC labels `0xA3` byte 3 as `SET_SPEED_KPH`; the observed
+`00`/`01`/`02` values are tracked as a candidate companion field, not assumed to be a
+plausible speed setting.
+
+## Read-only UDS/SGW diagnostics
+
+`tools/scripts/car/chrysler_read_only_diag.py` talks to DASM/fwdRadar (`0x753`,
+response `0x4d3` with rx offset `-0x280`) and EPS (`0x75a`, response `0x4da`) over
+OBD2 on bus 0 with the SGW bypass cable. It requires `pandad` stopped and uses:
+
+- `TesterPresent` (`0x3E`)
+- `ReadDTCInformation` (`0x19`, all status masks)
+- `ReadDataByIdentifier` (`0x22`, standard SW/HW/calibration and variant-coding
+  candidate DIDs)
+
+Default DIDs include `F111`, `F132`, `F170`, `F180`–`F197` standard identifiers,
+`D100`, `D111`, and variant candidates `F1A0`–`F1A3`. Add arbitrary IDs with repeated
+`--did 0xXXXX` options. The script never writes firmware or coding data; only
+`--clear-dtc` is an explicit write-like action.
+
+Capture and compare variant bytes:
+
+```bash
+# Capture baseline 68552788AC (or an older <=6831 / known TJA EPS)
+python3 tools/scripts/car/chrysler_read_only_diag.py --save-json eps_68552788AC.json
+python3 tools/scripts/car/chrysler_read_only_diag.py --diff eps_old_6831.json eps_68552788AC.json
+```
+
+The capture JSON contains per-ECU DTC records, status availability, tester-present
+result, identifier bytes/ASCII, and an explicit `B1/0xB1 CRC DTC candidates` list.
+After `7c93082`, capture both ECUs and confirm that this list is empty; inspect the
+complete DTC list as well for any remaining bad-CRC `0xB1` records from before the fix.
+
+## TJA / steer-to-zero decision tree
+
+### Path A — TJA/ABSD protocol test
+
+Test whether `68552788AC` accepts `LKAS_CONTROL_BIT=4` (`TJA`) or `3` (`ABSD`) only in
+a parked/bench or strictly controlled, safety-reviewed harness. Never enable an
+unverified control bit on-road by default.
+
+Current `chrysler.h` derives `steer_req` only from `(data[3] & 0x7U) == 2U`; control
+bits `3`/`4` with nonzero torque are rejected by `steer_torque_cmd_checks`. Supporting
+them requires an explicit, reviewed safety-model change and new safety tests; that is
+not part of this toolkit. Before any such change:
+
+1. Capture full-rate `0xA6`, `0xA4`, `0xA3`, `0xFA`, `0x99`, `0x31`, and `0xA4` on a
+   factory TJA/ABSD Stellantis vehicle or a safe bench setup.
+2. Use `analyze_ram_dt_lowspeed.py` to identify required `0xA3` / `DAS_6` companion
+   bits, CRC/counter behavior, and preconditions (speed, gear, brake, hands-on-wheel,
+   selected mode).
+3. Prove `EPS_3.Activation_Status == 2` is logged below `2.5 m/s` with the candidate
+   bit and companion frame set before changing any default or safety gate.
+4. Keep all torque/rate caps and checksum/counter validation unchanged.
+
+### Path B — Variant coding / calibration
+
+Use `--save-json` on `68552788AC` and `--diff` against an older `<= 6831` Ram DT EPS or
+a known TJA-enabled Stellantis EPS dump. Focus on `F187`/`F188`/`F189`/`F191`/`F194`
+identity bytes and the `F1A0`–`F1A3` variant candidates (or add the exact coding DIDs
+from the service documentation with `--did`).
+
+If the diff shows a TJA/low-speed steering enable flag inside `68552788AC`, document
+the exact read/verify workflow and perform any write manually with the appropriate
+service tool after a backup; keep write operations out of automated scripts. Verify
+success only by logging `EPS_3.Activation_Status == 2` below `2.5 m/s` in a controlled
+test, then review whether `interface.py` should be updated with that verified
+firmware/capability evidence.
+
+### Path C — Hardware / firmware limit
+
+If `68552788AC` refuses all bus-0 modes below `~2.75 m/s` (`6.2 mph`) regardless of
+`LKAS_CONTROL_BIT`:
+
+- Option C1: an older EPS firmware `<= 6831` (the condition at `interface.py:85` is
+  `b"68" < fw.fwVersion[:4] <= b"6831"`) may restore steer-to-zero, but only if verified
+  with the same evidence.
+- Option C2: explicitly document and accept `6.2 mph` as the hard EPS limit for
+  `68552788AC`.
+
+Do not hardcode `minSteerSpeed = 0.` for `68552788AC` until `EPS_3.Activation_Status == 2`
+is actually logged below `2.5 m/s`. Do not use speed spoofing or bypass EPS/panda
+protections as a workaround.
+
+## Lateral A/B controls (inside existing safety caps)
+
+Route `0000007c` data: overall saturation dropped to `10.7%` (from `20.3%` in `7a`
+and `16.5%` in `7b`); `med(eps/cmd)` was `0.53` (`0–15 mph`), `0.76` (`15–25`),
+`0.87` (`25–35`), `0.89` (`35–45`), `0.96` (`45–67`); `p95 |curvErr|` was `0.06760`
+(`0–15 mph`), `0.00618` (`15–25`), `0.00311` (`25–35`), `0.00105` (`35–45`), `0.00075`
+(`45–67`); phase lag across 11 active segments had median EPS torque lag `60 ms`
+(`40–100 ms`) and median curvature lag `400 ms`.
+
+Reversible parameters for a clean A/B drive:
+
+- `RamDtSteerActuatorDelay`: default `0.16` s; keep sweep range `0.16–0.24 s`, with
+  `0.16` versus `0.20–0.22` s on `20–45 mph` curves.
 - `RamDtMaxLatAccel`: default `2.0`; sweep candidates `1.8`, `2.0`, `2.2`.
 - `TorqueParamsOverrideEnabled=1` plus `TorqueParamsOverrideLatAccelFactor` and
   `TorqueParamsOverrideFriction` (requires `EnforceTorqueControl=1` to take effect):
@@ -21,24 +153,16 @@ Example A/B sequence:
 ```bash
 param set RamDtSteerActuatorDelay 0.16
 param set NeuralNetworkLateralControl 0
-# restart openpilot, drive the 20-35 mph curves, save route
+# restart openpilot, drive the 20-45 mph curves, save route
 param set NeuralNetworkLateralControl 1
 # restart openpilot, repeat the same curves
-param set RamDtSteerActuatorDelay 0.20
-# restart openpilot for the baseline delay
+param set RamDtSteerActuatorDelay 0.22
+# restart openpilot for the delay A/B point
 ```
 
-The current `override.toml` RAM DT entry remains `[2.0, 2.0, 0.05]` until a steady-state
-fit selects a replacement; the candidate grid above is a within-caps sweep, not a claim
-that those values are already fitted.
-
-## DASM/EPS read-only diagnostics
-
-`tools/scripts/car/chrysler_read_only_diag.py` reads DTCs and standard identifiers from
-the RAM DT DASM/fwdRadar (`0x753`) and EPS (`0x75a`) with response offset `-0x280` on
-bus 0. It requires the SGW bypass and `pandad` stopped; it is read-only unless
-`--clear-dtc` is explicitly passed. Default DIDs are `F187`, `F188`, `F189`, `F191`,
-`F132`, and `F194`.
+The current `override.toml` RAM DT placeholder remains `[2.0, 2.0, 0.05]` until a
+steady-state fit selects a replacement; the candidate grid above is a within-caps
+sweep, not a claim that those values are already fitted.
 
 ## Signal/precondition audit
 
@@ -51,33 +175,14 @@ bus 0. It requires the SGW bypass and `pandad` stopped; it is read-only unless
   - `chryslercan.create_lkas_command` sends `2` for RAM cars.
   - `chrysler.h` derives `steer_req` only from `(data[3] & 0x7U) == 2U`;
     `LKAS_CONTROL_BIT` `3`/`4` therefore produce a steer-request mismatch if torque is
-    nonzero and are rejected by `steer_torque_cmd_checks`. Supporting `3` or `4` needs an
-    explicit safety change and validation, not a car-side-only change.
+    nonzero and are rejected by `steer_torque_cmd_checks`.
 - `EPS_3` (`0xA4`, 8 bytes): `DASM_FAULT` 34|1@0+, `Driver_Override` 35|1@0+,
-  `Activation_Status` 48|3@1+, `Hands_on_Wheel` 51|1@0+, counter/checksum. The verified
-  route data shows `Activation_Status` dropping `2 -> 0` at 2.70-2.76 m/s and returning
-  `0 -> 2` at 2.78-2.83 m/s with `DASM_FAULT=0` and `Driver_Override=0`, which points to
-  an EPS-firmware speed cutout rather than an openpilot/panda decision.
+  `Activation_Status` 48|3@1+, `Hands_on_Wheel` 51|1@0+, counter/checksum.
 - `DAS_3` (`0x99`): `ACC_AVAILABLE` bit 20, `ACC_ACTIVE` bit 21, `ACC_STANDSTILL` bit 5,
   `ACC_GO` bit 6, `ACC_DECEL_REQ` bits 36..38, `ACC_DECEL` bits 19..30; `DAS_4` (`0xE8`)
   has `ACC_STATE` bits 38..40 and `ACC_FAULTED` bit 50; `DAS_5` (`0x271` after RAM
-  remap) has `WHEEL_TORQUE_REQUEST` and `WHEEL_TORQUE_REQUEST_ACTIVE`; `DAS_6` (`0xFA`)
-  has the LKAS HUD/disabled fields.
-- To evaluate factory TJA/ABSD, log at full rate from a factory-TJA vehicle: complete
-  `LKAS_COMMAND` (`0xA6`) frames with `LKAS_CONTROL_BIT=4` (and `3` if available),
-  `EPS_3` (`0xA4`) `Activation_Status`/`Hands_on_Wheel`/`Driver_Override`/`DASM_FAULT`,
-  `DAS_3`, `DAS_4`, `DAS_5`, `DAS_6`, `ESP_1` `ACC_Engaged`/`ACC_Enabled`, plus any
-  TJA/HAS status, handshake counters, or additional low-speed enable frames that are not
-  present in the current RAM DT DBC. No such TJA-specific handshake/status signal is
-  currently modeled in `chrysler_ram_dt.dbc`.
-
-## What comma 4 alone can and cannot do
-
-- If this EPS firmware exposes/supports `LKAS_CONTROL_BIT=4` and accepts low-speed torque
-  below the observed ~2.7 m/s cutout, comma 4 could eventually request it over CAN only
-  after a reviewed panda safety model change that explicitly validates `ctrl=4` torque
-  and its preconditions. That safety change is not part of this work.
-- If the EPS firmware enforces the 2.70-2.83 m/s cutout regardless of `ctrl`, comma 4
-  alone cannot steer below that speed through `LKAS_COMMAND`. Speed spoofing is prohibited
-  and not a workaround; the remaining options are EPS firmware/variant coding that
-  enables the factory low-speed mode or an external torque interceptor.
+  remap, wire address `0xA3`) has `WHEEL_TORQUE_REQUEST` and
+  `WHEEL_TORQUE_REQUEST_ACTIVE`; `DAS_6` (`0xFA`) has the LKAS HUD/disabled fields.
+- No TJA-specific handshake/status signal is currently modeled in
+  `chrysler_ram_dt.dbc`; capture raw frames and compare against a factory TJA vehicle
+  before claiming a protocol requirement.
