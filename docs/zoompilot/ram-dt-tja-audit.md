@@ -109,17 +109,33 @@ Stellantis CAN `0xB1` CRC/counter/lost-message faults are `U`-codes (e.g. `U04xx
 `U14xx`), not ISO Body `B1xxx` codes; inspect all U-codes alongside the full raw DTC
 list after `7c93082` for any remaining bad-CRC or plausibility faults.
 
-Live capture on comma4 (`/data/ram_dt_diag_68552788AC.json`, local copy
-`~/Downloads/ram_dt_diag_68552788AC.json`):
-- DASM/fwdRadar `0x753`: 19 DTC records, no `B1/0xB1` candidates; `F132` software
-  identifier `04672892AB`; `F170`, `F18C`, `F190`, and `F1A0` returned data.
-- EPS `0x75A`: 7 DTC records, no `B1/0xB1` candidates; `F132` software identifier
-  `68552788AC`; `D100`, `F111`, `F18C`, `F190`, and `F1A0` returned data.
-- No probed DID exposed a TJA/low-speed steering-enable flag. `F1A1`–`F1A3` and an
-  additional `F1A4`–`F1BF` probe were all unavailable (`request out of range`);
-  `F1A0` returned the VIN on both ECUs. Exact variant-coding DID discovery therefore
-  still needs the Stellantis service-DID definition rather than blind probing.
-- The full local JSON includes VIN/serial identifiers and should stay out of git.
+Live capture on comma4 (`/data/tmp/ramdt_68552788AC_diag.json`, local copy
+`~/Downloads/ramdt_68552788AC_diag.json`; probe copy
+`/data/tmp/ramdt_68552788AC_did_probe.json`):
+- DASM/fwdRadar `0x753`: 18 DTC records, including 14 `U`-codes; `F132` software
+  identifier `04672892AB`; readable IDs `F132`, `F170`, `F18C`, `F190` (redacted),
+  `F1A0` (redacted VIN alias).
+- EPS `0x75A`: 8 DTC records, including 6 `U`-codes (`U000200`, `U040100`,
+  `U042300`, `U045a00`, `U121600`, `U148a00`); `F132` software identifier
+  `68552788AC`; readable IDs `D100`, `F111`, `F132`, `F18C`, `F190` (redacted),
+  `F1A0` (redacted VIN alias).
+- No `B1xxx` DTCs were present. U-code statuses are historical/not-completed rather
+  than confirmed: DASM's 14 U-codes are `TEST_FAILED_SINCE_LAST_CLEAR`; EPS has
+  `U121600`/`U148a00` `TEST_FAILED_SINCE_LAST_CLEAR` and four U-code tests not
+  completed this cycle. A read-only capture cannot prove whether the historical U
+  entries predate `7c93082` without clearing.
+- `--probe-dids` on EPS scanned 259 candidates and returned 21 positive DIDs:
+  `D100`, `F100`, `F10B`, `F10D`, `F110`, `F111`, `F112`, `F113`, `F132`, `F150`,
+  `F151`, `F153`, `F154`, `F155`, `F158`, `F15B`, `F160`, `F163`, `F18C`, `F190`,
+  `F1A0`. `F110`, `F111`, `F113`, `F190`, and `F1A0` are redacted because they
+  contain VIN data; `F1A0`-`F1A3` are not readable coding DIDs (NRC `0x31`).
+  Coding/calibration-like readable payloads include `F112=68525396AB`,
+  `F160=011e010035160401011201036417061102030703`, `F158=16350704`,
+  `F15B=01000000000000000000`, `F150=150700`, `F151=160200`, `F153=160500`, and
+  `F154/F155=00d2`. Path B should diff these readable F1xx bytes against a `<= 6831`
+  or known TJA-enabled Stellantis EPS before accepting Path C; if no low-speed enable
+  appears, proceed to a strictly controlled parked/bench Path A test.
+- The full local JSON is VIN-redacted by default; keep VIN/raw dumps out of git.
 
 ## TJA / steer-to-zero decision tree
 
