@@ -21,6 +21,23 @@ recomputation) and `d91615d` fixes intact.
   `Driver_Override`, and `EPS_2.AUTO_PARK_HAS_CONTROL_2 = 0`.
 - Bus-2 `0xA3` observed three payloads: `1c000000` (`35,089`), `1c000001` (`3,575`),
   and `1c000002` (`336`).
+- Route `0000007e` repeated the low-speed cutout: `LKAS_CONTROL_BIT=2` on `21,689 / 21,689`
+  active frames; 12 `EPS_3` transitions (0 faults, 0 overrides), drops at `2.67–2.77 m/s`
+  (`6.0–6.2 mph`) and low-speed re-engagements at `2.81–2.87 m/s` (`6.3–6.4 mph`).
+  Bus-2 `0xA3` payloads were `1c000000` (`25,593`), `1c000001` (`3,118`),
+  `1c000002` (`121`), plus `18000000` (`384`) and `1c000003` (`7`).
+- Analyzer decoding of the `0xA3` exceptions:
+  - `18000000` has byte 0 bit 2 = `0` (DBC `FCW_STATE=0`) with byte 3 = `0`; all `384`
+    samples had `EPS_3.Activation_Status=0`, `LKAS_CONTROL_BIT=0`, speed `0–0.78 m/s`
+    (median `0`), mostly Park (`218`) / Drive (`166`) standstill-low-speed operation.
+  - `1c000003` has byte 0 bit 2 = `1` (`FCW_STATE=1`) with byte 3 = `3`; all `7`
+    samples were one short burst around `t=502.2–502.4 s` in Drive, no brake, speed
+    `1.92–2.45 m/s` (median `2.41`), with openpilot `LKAS_CONTROL_BIT=2` active but
+    `EPS_3.Activation_Status=0` (still refused). Neither payload provides low-speed
+    steering activation evidence.
+- The DBC labels `0xA3` byte 3 as `SET_SPEED_KPH` and byte 0 bit 2 as `FCW_STATE`;
+    observed values `0..3` are tracked as companion fields, not assumed to be a true
+    vehicle speed setting.
 
 ## Low-speed CAN correlation tool
 
@@ -45,9 +62,10 @@ python3 tools/scripts/car/analyze_ram_dt_lowspeed.py route/segment --format json
 
 The script is read-only. Compare saved JSON/Markdown summaries before and after future
 TJA probes to see whether any companion bit changed at the 2.7–2.9 m/s boundary.
-Note that the RAM DT DBC labels `0xA3` byte 3 as `SET_SPEED_KPH`; the observed
-`00`/`01`/`02` values are tracked as a candidate companion field, not assumed to be a
-plausible speed setting.
+The analyzer explicitly decodes byte 0 bit 2 (`0x18` vs `0x1c`, DBC `FCW_STATE`) and
+byte 3 (`0..3`, DBC `SET_SPEED_KPH`) in `a3.states`, `a3.byte3_transitions`, and
+`a3.prefix_counts`; parse `18000000` / `1c000003` through those fields rather than
+assuming they are speed or TJA commands.
 
 ## Read-only UDS/SGW diagnostics
 
@@ -137,6 +155,12 @@ and `16.5%` in `7b`); `med(eps/cmd)` was `0.53` (`0–15 mph`), `0.76` (`15–25
 (`0–15 mph`), `0.00618` (`15–25`), `0.00311` (`25–35`), `0.00105` (`35–45`), `0.00075`
 (`45–67`); phase lag across 11 active segments had median EPS torque lag `60 ms`
 (`40–100 ms`) and median curvature lag `400 ms`.
+
+Route `0000007e` with `steerActuatorDelay = 0.16 s` reduced saturation to `1.00%`
+(`0` `steerSaturated` alerts) and `p95 |curvErr|` to `0.00161 1/m` (`25–35 mph`).
+The delay remains a reversible `RamDtSteerActuatorDelay` parameter in the `0.16–0.24 s`
+range; compare `0.16` vs `0.20–0.22 s` on the same `20–45 mph` curves while toggling
+`NeuralNetworkLateralControl` inside the unchanged `350` torque cap.
 
 Reversible parameters for a clean A/B drive:
 

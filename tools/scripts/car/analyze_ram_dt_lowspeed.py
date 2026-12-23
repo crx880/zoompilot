@@ -169,8 +169,10 @@ def analyze_frames(can_frames: list[tuple[int, int, int, bytes]], car_states: li
       })
     prev_act = act
 
-  drop_speeds = [x["speed_mps"] for x in eps3_transitions if x["prev"] == 2 and x["next"] == 0]
-  reengage_speeds = [x["speed_mps"] for x in eps3_transitions if x["prev"] == 0 and x["next"] == 2]
+  drop_speeds = [x["speed_mps"] for x in eps3_transitions
+                 if x["prev"] == 2 and x["next"] == 0 and x["speed_mps"] <= max_speed_mps]
+  reengage_speeds = [x["speed_mps"] for x in eps3_transitions
+                     if x["prev"] == 0 and x["next"] == 2 and x["speed_mps"] <= max_speed_mps]
   hysteresis = None
   if drop_speeds and reengage_speeds:
     hysteresis = round(min(reengage_speeds) - max(drop_speeds), 3)
@@ -234,7 +236,13 @@ def analyze_frames(can_frames: list[tuple[int, int, int, bytes]], car_states: li
     if eps2 is not None and int(round(eps2[1].get("AUTO_PARK_HAS_CONTROL_2", 0.0))) == 1:
       refusal_auto_park += 1
 
-  # 0xA3 / DAS_5 byte-3 states.
+  # 0xA3 / DAS_5 payload state: byte 0 bit 2 (0x18 vs 0x1c) and byte 3 (0..3).
+  primary_lk_bus = None
+  if lk_active_frames:
+    primary_lk_bus = max(lk_active_frames, key=lk_active_frames.__getitem__)
+  elif lk_control_bits:
+    primary_lk_bus = max(lk_control_bits, key=lambda b: sum(lk_control_bits[b].values()))
+  lk_ref = sorted(((t, d) for t, d, b in lkas_frames if primary_lk_bus is not None and str(b) == primary_lk_bus), key=lambda x: x[0])
   a3_all = []
   for (bus, address), items in decoded_by_bus_addr.items():
     if address == 0xA3:
@@ -242,24 +250,51 @@ def analyze_frames(can_frames: list[tuple[int, int, int, bytes]], car_states: li
   a3_bus2 = [x for x in a3_all if x[1] == 2]
   a3_frames = sorted(a3_bus2 if a3_bus2 else a3_all, key=lambda x: x[0])
   payload_counts: Counter[str] = Counter()
+  prefix_counts: Counter[str] = Counter()
+  bit2_counts: Counter[str] = Counter()
   byte3_counts: Counter[str] = Counter()
-  a3_state_samples: dict[str, list[tuple[float, str, bool, int]]] = defaultdict(list)
+  a3_state_samples: dict[tuple[int, int], list[tuple[float, str, bool, int]]] = defaultdict(list)
+  a3_explicit_samples: dict[tuple[int, int, int], list[tuple[float, str, bool, int]]] = defaultdict(list)
+  a3_explicit_lk_bits: dict[tuple[int, int, int], Counter[str]] = defaultdict(Counter)
+  a3_explicit_times: dict[tuple[int, int, int], list[float]] = defaultdict(list)
+  a3_explicit_torques: dict[tuple[int, int, int], list[float]] = defaultdict(list)
   a3_transitions = []
   prev_a3 = None
-  for t_ns, bus, dat, d in a3_frames:
+  for t_ns, bus, dat, _d in a3_frames:
     payload_counts[dat.hex()] += 1
+    prefix = dat[:4].hex() if len(dat) >= 4 else dat.hex()
+    prefix_counts[prefix] += 1
+    byte0 = dat[0] if len(dat) > 0 else 0xFF
+    bit2 = (byte0 >> 2) & 1
     b3 = dat[3] if len(dat) > 3 else 0xFF
-    rec = (t_ns, state_at(t_ns), bus, b3, d)
+    bit2_counts[str(bit2)] += 1
     byte3_counts[str(b3)] += 1
-    _, speed, gear, brake, _ = rec[1]
-    act = int(round(_nearest(eps3_ref, t_ns)[1].get("Activation_Status", 0.0))) if eps3_ref else None
-    a3_state_samples[str(b3)].append((speed, gear, brake, act if act is not None else -1))
-    if prev_a3 is not None and b3 != prev_a3[3]:
+    _, speed, gear, brake, _ = state_at(t_ns)
+    act = int(round(_nearest(eps3_ref, t_ns)[1].get("Activation_Status", 0.0))) if eps3_ref else -1
+    sample = (speed, gear, brake, act)
+    a3_state_samples[(bit2, b3)].append(sample)
+    key = (byte0, bit2, b3)
+    a3_explicit_samples[key].append(sample)
+    a3_explicit_times[key].append(round((t_ns - frames[0][0]) / 1e9, 3) if frames else 0.0)
+    if lk_ref:
+      lk = _nearest(lk_ref, t_ns)
+      if lk is not None:
+        lk_d = lk[1]
+        a3_explicit_lk_bits[key][str(int(round(lk_d.get("LKAS_CONTROL_BIT", 0.0))))] += 1
+        a3_explicit_torques[key].append(abs(lk_d.get("STEERING_TORQUE", 0.0)))
+    rec = (t_ns, bus, byte0, bit2, b3)
+    if prev_a3 is not None and (byte0, b3) != (prev_a3[2], prev_a3[4]):
       a3_transitions.append({
         "t_s": round((t_ns - frames[0][0]) / 1e9, 3) if frames else 0.0,
         "bus": bus,
-        "prev": prev_a3[3],
+        "prev": prev_a3[4],
         "next": b3,
+        "prev_byte0": prev_a3[2],
+        "next_byte0": byte0,
+        "prev_bit2": prev_a3[3],
+        "next_bit2": bit2,
+        "prev_byte3": prev_a3[4],
+        "next_byte3": b3,
         "speed_mps": round(speed, 3),
         "gear": gear,
         "brake": bool(brake),
@@ -267,17 +302,40 @@ def analyze_frames(can_frames: list[tuple[int, int, int, bytes]], car_states: li
     prev_a3 = rec
 
   byte3_states = []
-  for b3, samples in sorted(a3_state_samples.items(), key=lambda kv: int(kv[0])):
+  for (bit2, b3), samples in sorted(a3_state_samples.items(), key=lambda kv: (kv[0][1], kv[0][0])):
     speeds = [s[0] for s in samples]
     gears = Counter(s[1] for s in samples)
     acts = Counter(str(s[3]) for s in samples)
     byte3_states.append({
       "byte3": int(b3),
+      "byte0_bit2": bit2,
       "count": len(samples),
       "speed": _speed_stats(speeds),
       "gears": dict(gears),
       "brake_fraction": round(sum(1 for s in samples if s[2]) / len(samples), 3),
       "eps3_activation_counts": dict(acts),
+    })
+
+  a3_states = []
+  for (byte0, bit2, b3), samples in sorted(a3_explicit_samples.items()):
+    speeds = [s[0] for s in samples]
+    times = a3_explicit_times[(byte0, bit2, b3)]
+    torques = a3_explicit_torques.get((byte0, bit2, b3), [])
+    a3_states.append({
+      "byte0": int(byte0),
+      "byte0_bit2": bit2,
+      "byte3": int(b3),
+      "prefix": f"{byte0:02x}0000{b3:02x}",
+      "dbc": {"FCW_STATE": bit2, "SET_SPEED_KPH": int(b3)},
+      "count": len(samples),
+      "first_t_s": times[0] if times else None,
+      "last_t_s": times[-1] if times else None,
+      "speed": _speed_stats(speeds),
+      "gears": dict(Counter(s[1] for s in samples)),
+      "brake_fraction": round(sum(1 for s in samples if s[2]) / len(samples), 3),
+      "eps3_activation_counts": dict(Counter(str(s[3]) for s in samples)),
+      "lk_control_bits": dict(a3_explicit_lk_bits.get((byte0, bit2, b3), {})),
+      "abs_lk_torque_p50": round(statistics.median(torques), 3) if torques else None,
     })
 
   # Candidate companion bits: scan target messages, skipping counter/checksum bits.
@@ -318,10 +376,13 @@ def analyze_frames(can_frames: list[tuple[int, int, int, bytes]], car_states: li
     "a3": {
       "source_bus": 2,
       "payloads": dict(sorted(payload_counts.items())),
+      "prefix_counts": dict(sorted(prefix_counts.items())),
+      "bit2_counts": dict(sorted(bit2_counts.items(), key=lambda kv: int(kv[0]))),
       "byte3_counts": dict(sorted(byte3_counts.items(), key=lambda kv: int(kv[0]))),
       "byte3_states": byte3_states,
+      "states": a3_states,
       "byte3_transitions": a3_transitions,
-      "dbc_byte3_field_note": "DAS_5 DBC names byte 3 SET_SPEED_KPH; observed 00/01/02 are tracked as a candidate companion field, not a speed.",
+      "dbc_byte3_field_note": "DAS_5 byte 0 bit 2 (0x18 vs 0x1c) and byte 3 (0..3) are candidate companion fields; DBC names byte 3 SET_SPEED_KPH.",
     },
     "candidate_bits": candidate_bits,
   }
@@ -469,11 +530,15 @@ def render_markdown(result: dict, inputs: list[str] | None = None) -> str:
   lines.append("## DAS_5 / 0xA3 byte 3")
   a3 = result["a3"]
   lines.append(f"- payloads: {a3['payloads']}")
+  lines.append(f"- prefix counts: {a3.get('prefix_counts', {})}")
+  lines.append(f"- byte0 bit2 counts: {a3.get('bit2_counts', {})}")
   lines.append(f"- byte3 counts: {a3['byte3_counts']}")
-  for st in a3["byte3_states"]:
+  for st in a3.get("states", a3["byte3_states"]):
     lines.append(
-      f"  - byte3={st['byte3']} n={st['count']} speed={st['speed']} gears={st['gears']} "
-      + f"brake={st['brake_fraction']} eps3={st['eps3_activation_counts']}"
+      f"  - byte0=0x{st.get('byte0', 0):02x} bit2={st.get('byte0_bit2', -1)} byte3={st['byte3']} "
+      + f"n={st['count']} t={st.get('first_t_s')}..{st.get('last_t_s')} speed={st['speed']} "
+      + f"gears={st['gears']} brake={st['brake_fraction']} eps3={st['eps3_activation_counts']} "
+      + f"lk={st.get('lk_control_bits', {})}"
     )
   lines.append(f"- byte3 transitions: {len(a3['byte3_transitions'])}")
   lines.append("")

@@ -79,3 +79,34 @@ def test_analyze_frames_reports_eps_transitions_refusal_and_a3_states():
   assert result["a3"]["payloads"]["1c000000"] == 1
   assert result["a3"]["byte3_counts"] == {"0": 1, "1": 1, "2": 1}
   assert "EPS_3" in render_markdown(result)
+
+
+def test_analyze_a3_decodes_bit2_and_byte3_states():
+  frames = []
+  states = [
+    (0, 0.0, "park", True, False),
+    (1_000_000_000, 2.80, "drive", False, False),
+    (2_000_000_000, 2.90, "drive", False, False),
+  ]
+  for t_ns, payload in (
+    (0, "18000000000000ff"),
+    (1_000_000_000, "1c000000000008ff"),
+    (2_000_000_000, "1c000003000008ff"),
+  ):
+    frames.append((t_ns, 2, 0xA3, bytes.fromhex(payload)))
+
+  result = analyze_frames(frames, states)
+  a3 = result["a3"]
+  assert a3["prefix_counts"] == {"18000000": 1, "1c000000": 1, "1c000003": 1}
+  assert a3["bit2_counts"] == {"0": 1, "1": 2}
+  assert a3["byte3_counts"] == {"0": 2, "3": 1}
+  by_state = {(s["byte0_bit2"], s["byte3"]): s for s in a3["states"]}
+  assert by_state[(0, 0)]["count"] == 1
+  assert by_state[(1, 0)]["gears"] == {"drive": 1}
+  assert by_state[(1, 3)]["speed"]["median_mps"] == 2.9
+  assert by_state[(1, 3)]["dbc"] == {"FCW_STATE": 1, "SET_SPEED_KPH": 3}
+  assert by_state[(0, 0)]["first_t_s"] == 0.0
+  assert len(a3["byte3_transitions"]) == 2
+  assert a3["byte3_transitions"][0]["prev_bit2"] == 0
+  assert a3["byte3_transitions"][0]["next_bit2"] == 1
+  assert a3["byte3_transitions"][1]["next_byte3"] == 3
