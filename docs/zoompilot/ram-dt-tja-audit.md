@@ -96,6 +96,18 @@ result, identifier bytes/ASCII, and an explicit `B1/0xB1 CRC DTC candidates` lis
 After `7c93082`, capture both ECUs and confirm that this list is empty; inspect the
 complete DTC list as well for any remaining bad-CRC `0xB1` records from before the fix.
 
+Live capture on comma4 (`/data/ram_dt_diag_68552788AC.json`, local copy
+`~/Downloads/ram_dt_diag_68552788AC.json`):
+- DASM/fwdRadar `0x753`: 19 DTC records, no `B1/0xB1` candidates; `F132` software
+  identifier `04672892AB`; `F170`, `F18C`, `F190`, and `F1A0` returned data.
+- EPS `0x75A`: 7 DTC records, no `B1/0xB1` candidates; `F132` software identifier
+  `68552788AC`; `D100`, `F111`, `F18C`, `F190`, and `F1A0` returned data.
+- No probed DID exposed a TJA/low-speed steering-enable flag. `F1A1`–`F1A3` and an
+  additional `F1A4`–`F1BF` probe were all unavailable (`request out of range`);
+  `F1A0` returned the VIN on both ECUs. Exact variant-coding DID discovery therefore
+  still needs the Stellantis service-DID definition rather than blind probing.
+- The full local JSON includes VIN/serial identifiers and should stay out of git.
+
 ## TJA / steer-to-zero decision tree
 
 ### Path A — TJA/ABSD protocol test
