@@ -8,11 +8,19 @@ import math
 import numpy as np
 
 from openpilot.common.filter_simple import FirstOrderFilter
-from opendbc.sunnypilot.car.lateral_tune import get_low_speed_kp_scale, get_steer_rail_schedule, get_tune_scale, get_wheel_stop_model
+from opendbc.sunnypilot.car.lateral_tune import get_low_speed_kp_scale, get_steer_rail_schedule, get_steer_slew_schedule, get_tune_scale, get_wheel_stop_model
 
 
 # The request arrives in 20 Hz steps: its rate is read through this, s.
 TARGET_RATE_TAU = 0.1
+
+# After the driver releases steering override, ramp the commanded torque in gently instead of
+# handing the lateral controller's full correction back in one frame. The ramp is bounded by
+# half the car's own carcontroller slew (RAM DT: 3 Nm per 20 ms vs chrysler.h max_rate=6) and
+# only shapes the command; carcontroller safety rate/torque limits remain authoritative.
+OVERRIDE_RELEASE_RAMP_S = 0.5
+OVERRIDE_RELEASE_RATE_FRACTION = 0.5
+OVERRIDE_RELEASE_FALLBACK_STEP = 0.005
 
 
 def pid_output_with_d(pid, d: float) -> float:
@@ -74,6 +82,35 @@ class LatControlTorqueExtZP:
     # per-frame update_override_torque_params call clears the mark and update() sets it
     self._commanded = False
     self._commanded_prev = False
+    self._release_slew_schedule = get_steer_slew_schedule(CP)
+    self._release_prev_pressed = False
+    self._release_ramp_frames = 0
+    self._release_last_torque = 0.0
+
+  def apply_override_release_torque_ramp(self, CS, output_torque: float) -> float:
+    """Clamp torque changes for a short ramp-in window after steeringPressed falls."""
+    pressed = bool(CS.steeringPressed)
+    if pressed:
+      self._release_ramp_frames = 0
+    elif self._release_prev_pressed:
+      self._release_ramp_frames = max(1, int(round(OVERRIDE_RELEASE_RAMP_S / self.lac_torque.dt)))
+    elif self._release_ramp_frames > 0:
+      self._release_ramp_frames -= 1
+
+    if self._release_ramp_frames > 0:
+      if self._release_slew_schedule is not None:
+        bp, up, _down = self._release_slew_schedule
+        max_step = float(np.interp(CS.vEgo, bp, up)) * OVERRIDE_RELEASE_RATE_FRACTION * (self.lac_torque.dt / 0.02)
+      else:
+        max_step = OVERRIDE_RELEASE_FALLBACK_STEP * (self.lac_torque.dt / 0.01)
+      max_step = max(max_step, 1e-6)
+      output_torque = float(np.clip(output_torque,
+                                    self._release_last_torque - max_step,
+                                    self._release_last_torque + max_step))
+
+    self._release_last_torque = float(output_torque)
+    self._release_prev_pressed = pressed
+    return output_torque
 
   def rail_scale_at(self, v_ego: float) -> float:
     if self.steer_rail_schedule is None:

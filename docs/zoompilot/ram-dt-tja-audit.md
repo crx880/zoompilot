@@ -199,35 +199,77 @@ and `16.5%` in `7b`); `med(eps/cmd)` was `0.53` (`0–15 mph`), `0.76` (`15–25
 
 Route `0000007e` with `steerActuatorDelay = 0.16 s` reduced saturation to `1.00%`
 (`0` `steerSaturated` alerts) and `p95 |curvErr|` to `0.00161 1/m` (`25–35 mph`).
-The delay remains a reversible `RamDtSteerActuatorDelay` parameter in the `0.16–0.24 s`
-range; compare `0.16` vs `0.20–0.22 s` on the same `20–45 mph` curves while toggling
-`NeuralNetworkLateralControl` inside the unchanged `350` torque cap.
+That `0.16 s` run is retained as historical evidence; the later route `0000008a`
+work moved the reversible `RamDtSteerActuatorDelay` sweep to `0.22–0.30 s` with a
+`0.24 s` default/start. Toggle `NeuralNetworkLateralControl` on the same road with the
+same delay inside the unchanged `350` torque cap.
+
+Route `0000008a` confirmed highway curvature lag around `500 ms` versus the prior
+`0.160 s` `steerActuatorDelay`, causing over-correction on a clean sweeping bend
+(`seg04`, peak jerk `7.44 m/s³`). Start the delay sweep at `0.24 s`.
 
 Reversible parameters for a clean A/B drive:
 
-- `RamDtSteerActuatorDelay`: default `0.16` s; keep sweep range `0.16–0.24 s`, with
-  `0.16` versus `0.20–0.22` s on `20–45 mph` curves.
+- `RamDtSteerActuatorDelay`: default/start `0.24 s`; sweep range `0.22–0.30 s`
+  (compare `0.22`, `0.24`, `0.26`, `0.30` s on `20–45 mph` curves and `60–65 mph`
+  sweeping highway).
 - `RamDtMaxLatAccel`: default `2.0`; sweep candidates `1.8`, `2.0`, `2.2`.
 - `TorqueParamsOverrideEnabled=1` plus `TorqueParamsOverrideLatAccelFactor` and
   `TorqueParamsOverrideFriction` (requires `EnforceTorqueControl=1` to take effect):
-  candidate LAF `1.85 / 2.0 / 2.15`, friction `0.05 / 0.08 / 0.12`.
-- `NeuralNetworkLateralControl`: `0` off, `1` on for the NNLC A/B drive.
+  fitted route `0000008a` torqued values were LAF `~1.84–1.87`, friction `~0.10`;
+  test candidates LAF `1.80 / 1.85 / 1.90`, friction `0.08 / 0.09 / 0.10`.
+- `NeuralNetworkLateralControl`: `0` off, `1` on for the NNLC A/B drive; keep
+  `LateralJerkTorqueController=0` so the comparison isolates the model controller.
 
-Example A/B sequence:
+Example A/B sequence isolating NNLC (`RAM_1500_5TH_GEN.json`) versus the base torque
+controller:
 
 ```bash
-param set RamDtSteerActuatorDelay 0.16
-param set NeuralNetworkLateralControl 0
-# restart openpilot, drive the 20-45 mph curves, save route
+param set RamDtSteerActuatorDelay 0.24
+param set RamDtMaxLatAccel 2.0
+param set TorqueParamsOverrideEnabled 0
+param set LateralJerkTorqueController 0
 param set NeuralNetworkLateralControl 1
-# restart openpilot, repeat the same curves
-param set RamDtSteerActuatorDelay 0.22
-# restart openpilot for the delay A/B point
+# restart openpilot; drive 20-45 mph curves and straight/sweeping highway; save route
+param set NeuralNetworkLateralControl 0
+# restart openpilot; repeat the same road/lighting/traffic conditions
+param set TorqueParamsOverrideEnabled 1
+param set TorqueParamsOverrideLatAccelFactor 1.85
+param set TorqueParamsOverrideFriction 0.090
+# restart openpilot for the fitted-override sweep; keep STEER_MAX=350 unchanged
 ```
 
-The current `override.toml` RAM DT placeholder remains `[2.0, 2.0, 0.05]` until a
-steady-state fit selects a replacement; the candidate grid above is a within-caps
-sweep, not a claim that those values are already fitted.
+The `override.toml` RAM DT entry is now `[1.85, 2.0, 0.10]` (route `0000008a`
+torqued-fit LAF/friction, within the existing `350` cap), replacing the placeholder
+`[2.0, 2.0, 0.05]`. The grid above is reversible and remains inside the unchanged
+safety envelope.
+
+### Steering override release ramp
+
+`seg11` logged a controller command jump of up to `172` raw torque units per 20 ms
+when `steeringPressed` cleared, and `seg09` logged `80`. The controller paths using
+`LatControlTorqueExt` did not ramp the commanded torque after release (v2 had an
+error-only ramp; the NNLC/jerk-aware override path returned its PID output directly).
+A `0.5 s` command-level ramp now limits post-release torque changes to half the car's
+own slew schedule (RAM DT: about `3 Nm` per 20 ms, below the unchanged
+`chrysler.h` `max_rate_up/down=6` and `max_torque=350`). It shapes only the controller
+command; carcontroller safety limits remain authoritative.
+
+## Longitudinal follow-up (route `0000008a`)
+
+- The `280.0 Nm` `DAS_3` plateau was not a safety/DBC scaling cap: `chrysler.h`
+  permits `ETR` raw `1800..3280` (`-50..320 Nm`) and `values.py` sets
+  `TORQUE_MAX=320`. The cap was the hardcoded top endpoint `280.0` in
+  `carcontroller.py`'s `np.interp(applied_accel, [-0.25, 0.0, 1.4], [-15, coast, 280])`.
+  It now uses `self.params.TORQUE_MAX` (`320 Nm`).
+- Positive-accel slew is `6.0 Nm/cycle` only above `10 m/s` with
+  `applied_accel > 0.3 m/s²`; near-zero accel, braking transitions, starting, and
+  standstill hold stay at `4.0 Nm/cycle`.
+- The flat-road `COAST_TORQUE_V` table remains `113 Nm` at `23–30 m/s`. Route
+  `0000008a` uphill `20–26`/`26–30 m/s` medians (`214.8`/`196.2 Nm`) are grade-driven;
+  do not bake `200+ Nm` into the flat table. Grade torque should remain in the
+  longitudinal accel request/feedforward path; the higher `320 Nm` ceiling and
+  positive-accel rate scaling provide headroom without changing the flat coast table.
 
 ## Signal/precondition audit
 

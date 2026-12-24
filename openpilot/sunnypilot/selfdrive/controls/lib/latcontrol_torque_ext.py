@@ -36,5 +36,6 @@ class LatControlTorqueExt(LatControlTorqueExtZP, NeuralNetworkLateralControl, La
     self.update_calculations(CS, VM, desired_lateral_accel)
     self.update_jerk_aware_torque_control(CS, roll_compensation, gravity_adjusted_lateral_accel)
     self.update_neural_network_feedforward(CS, params, calibrated_pose)
+    self._output_torque = self.apply_override_release_torque_ramp(CS, self._output_torque)
 
     return self._pid_log, self._output_torque

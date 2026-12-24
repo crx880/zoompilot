@@ -10,6 +10,7 @@ See the LICENSE.md file in the root directory for more details.
 # KD zeroed, the deadzone zeroed and the jerk filter bypassed, v2 IS v0 frame for frame on a
 # moving request and a moving measurement. Everything else is a deliberate, tested delta.
 
+import itertools
 import math
 from collections import deque
 
@@ -17,6 +18,10 @@ import pytest
 
 from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_v0 import LatControlTorque as LatControlTorqueV0
 from openpilot.sunnypilot.selfdrive.controls.lib import latcontrol_torque_v2 as v2_module
+from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_ext_zp import (
+  OVERRIDE_RELEASE_FALLBACK_STEP,
+  OVERRIDE_RELEASE_RAMP_S,
+)
 from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_v2 import (
   LatControlTorque as LatControlTorqueV2,
   get_center_chatter_jerk_deadzone,
@@ -362,3 +367,23 @@ class TestIntegratorFreeze:
 
   def test_live_otherwise(self, params):
     assert self._run() < 0.1 - 1e-4
+
+
+class TestOverrideReleaseTorqueRamp:
+  """The command-level ramp after steeringPressed falls: the controller must not jump its
+  requested torque from the held-wheel output to the full request in one frame. The ramp is
+  within the carcontroller's slew and only shapes the commanded torque (no safety bypass)."""
+
+  def test_release_torque_ramp_limits_command_step(self, params):
+    v2 = make_lac(LatControlTorqueV2)
+    for _ in range(DELAY_FRAMES + 10):
+      step(v2, make_cs(15.0), 0.0, active=False)
+    for _ in range(10):
+      step(v2, make_cs(15.0, pressed=True), 0.0)
+    desired = 1.2 / 15.0 ** 2
+    outputs = []
+    for _ in range(int(OVERRIDE_RELEASE_RAMP_S / DT) + 2):
+      outputs.append(step(v2, make_cs(15.0, pressed=False), desired).output)
+    deltas = [abs(outputs[0])] + [abs(b - a) for a, b in itertools.pairwise(outputs)]
+    assert max(deltas[:10]) <= OVERRIDE_RELEASE_FALLBACK_STEP + 1e-6
+    assert abs(outputs[-1]) > abs(outputs[0])

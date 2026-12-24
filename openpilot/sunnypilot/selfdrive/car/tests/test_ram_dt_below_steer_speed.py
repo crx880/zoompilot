@@ -56,6 +56,6 @@ def test_ram_dt_lateral_param_overrides():
   CP.steerActuatorDelay = 0.2
   CP.maxLateralAccel = 2.0
   CP_SP = structs.CarParamsSP()
-  set_car_specific_params(CP, CP_SP, FakeParams(RamDtSteerActuatorDelay=0.16, RamDtMaxLatAccel=1.9))
-  assert abs(CP.steerActuatorDelay - 0.16) < 1e-6
+  set_car_specific_params(CP, CP_SP, FakeParams(RamDtSteerActuatorDelay=0.24, RamDtMaxLatAccel=1.9))
+  assert abs(CP.steerActuatorDelay - 0.24) < 1e-6
   assert abs(CP.maxLateralAccel - 1.9) < 1e-6
