@@ -159,6 +159,26 @@ not part of this toolkit. Before any such change:
    bit and companion frame set before changing any default or safety gate.
 4. Keep all torque/rate caps and checksum/counter validation unchanged.
 
+#### Parked zero-torque Path A probe
+
+`tools/scripts/car/ram_dt_lkas_control_probe.py` is the first controlled Path A
+observation tool. It uses the unmodified production Chrysler panda safety mode and
+sends only `LKAS_COMMAND` frames with `STEERING_TORQUE=0`; it aborts unless bus-0
+`ESP_8.Vehicle_Speed == 0` and `Transmission_Status.Gear_State == P`, and never
+writes UDS or coding data. Run it only with the truck parked in `P`, ignition `RUN`,
+and `pandad` stopped:
+
+```bash
+python3 tools/scripts/car/ram_dt_lkas_control_probe.py --confirm-parked \
+  --bits 2,3,4 --hold-s 0.8 --save-json /data/tmp/ramdt_lkas_ctrl_probe.json
+```
+
+This zero-torque probe can show whether `LKAS_CONTROL_BIT=3/4` changes `EPS_3` or
+creates faults at standstill, but it cannot prove low-speed torque acceptance (the
+production safety mode rejects nonzero torque when `steer_req` is not bit `2`). Any
+nonzero-torque Park/bench test needs a separately reviewed test harness and safety
+case.
+
 ### Path B — Variant coding / calibration
 
 Use `--save-json` on `68552788AC` and `--diff` against an older `<= 6831` Ram DT EPS or
