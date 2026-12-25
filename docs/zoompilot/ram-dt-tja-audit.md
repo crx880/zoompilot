@@ -212,12 +212,15 @@ Reversible parameters for a clean A/B drive:
 
 - `RamDtSteerActuatorDelay`: default/start `0.24 s`; sweep range `0.22–0.30 s`
   (compare `0.22`, `0.24`, `0.26`, `0.30` s on `20–45 mph` curves and `60–65 mph`
-  sweeping highway).
+  sweeping highway). A persisted `/data/params/d/RamDtSteerActuatorDelay` value
+  overrides this default; clear or set it on the comma before judging the new default.
 - `RamDtMaxLatAccel`: default `2.0`; sweep candidates `1.8`, `2.0`, `2.2`.
 - `TorqueParamsOverrideEnabled=1` plus `TorqueParamsOverrideLatAccelFactor` and
   `TorqueParamsOverrideFriction` (requires `EnforceTorqueControl=1` to take effect):
-  fitted route `0000008a` torqued values were LAF `~1.84–1.87`, friction `~0.10`;
-  test candidates LAF `1.80 / 1.85 / 1.90`, friction `0.08 / 0.09 / 0.10`.
+  fitted route `0000008a` torqued LAF was `~1.84–1.87`; the route 8b/8c low-speed
+  tracking dip led to dialing the default friction back to `0.06`. Test candidates
+  LAF `1.80 / 1.85 / 1.90`, friction `0.05 / 0.06 / 0.08`; `[2.0, 2.0, 0.05]` is
+  the clean fallback for A/B.
 - `NeuralNetworkLateralControl`: `0` off, `1` on for the NNLC A/B drive; keep
   `LateralJerkTorqueController=0` so the comparison isolates the model controller.
 
@@ -235,14 +238,14 @@ param set NeuralNetworkLateralControl 0
 # restart openpilot; repeat the same road/lighting/traffic conditions
 param set TorqueParamsOverrideEnabled 1
 param set TorqueParamsOverrideLatAccelFactor 1.85
-param set TorqueParamsOverrideFriction 0.090
+param set TorqueParamsOverrideFriction 0.060
 # restart openpilot for the fitted-override sweep; keep STEER_MAX=350 unchanged
 ```
 
-The `override.toml` RAM DT entry is now `[1.85, 2.0, 0.10]` (route `0000008a`
-torqued-fit LAF/friction, within the existing `350` cap), replacing the placeholder
-`[2.0, 2.0, 0.05]`. The grid above is reversible and remains inside the unchanged
-safety envelope.
+The `override.toml` RAM DT entry is now `[1.85, 2.0, 0.06]` (dialed-back friction
+after 8b/8c low-speed tracking dipped), with `[2.0, 2.0, 0.05]` kept as the clean
+fallback. The grid above is reversible and remains inside the unchanged safety
+envelope.
 
 ### Steering override release ramp
 
@@ -250,10 +253,12 @@ safety envelope.
 when `steeringPressed` cleared, and `seg09` logged `80`. The controller paths using
 `LatControlTorqueExt` did not ramp the commanded torque after release (v2 had an
 error-only ramp; the NNLC/jerk-aware override path returned its PID output directly).
-A `0.5 s` command-level ramp now limits post-release torque changes to half the car's
-own slew schedule (RAM DT: about `3 Nm` per 20 ms, below the unchanged
-`chrysler.h` `max_rate_up/down=6` and `max_torque=350`). It shapes only the controller
-command; carcontroller safety limits remain authoritative.
+The original `0.5 s / 0.5x` ramp over-damped 85% of post-release frames on routes
+8b/8c. It is now `0.22 s` at `0.75x` the car's slew schedule (RAM DT: about
+`4.5 Nm` per 20 ms, still inside the unchanged `chrysler.h` `max_rate_up/down=6`
+and `max_torque=350`), followed by a full-safety-slew settle until the command
+catches up. It shapes only the controller command; carcontroller safety limits remain
+authoritative.
 
 ## Longitudinal follow-up (route `0000008a`)
 
@@ -263,13 +268,33 @@ command; carcontroller safety limits remain authoritative.
   `carcontroller.py`'s `np.interp(applied_accel, [-0.25, 0.0, 1.4], [-15, coast, 280])`.
   It now uses `self.params.TORQUE_MAX` (`320 Nm`).
 - Positive-accel slew is `6.0 Nm/cycle` only above `10 m/s` with
-  `applied_accel > 0.3 m/s²`; near-zero accel, braking transitions, starting, and
+  `applied_accel > 0.15 m/s²`; near-zero accel, braking transitions, starting, and
   standstill hold stay at `4.0 Nm/cycle`.
 - The flat-road `COAST_TORQUE_V` table remains `113 Nm` at `23–30 m/s`. Route
   `0000008a` uphill `20–26`/`26–30 m/s` medians (`214.8`/`196.2 Nm`) are grade-driven;
   do not bake `200+ Nm` into the flat table. Grade torque should remain in the
   longitudinal accel request/feedforward path; the higher `320 Nm` ceiling and
   positive-accel rate scaling provide headroom without changing the flat coast table.
+
+## Stock-ACC climb logging checklist
+
+Current logging is sufficient to capture stock DASM bus-2 `DAS_3` (`0x99`) when
+openpilot longitudinal is off: `carstate.py` uses the bus-2 camera parser for
+`RAM_CARS`, raw CAN events include bus 2, and the DBC defines both
+`ENGINE_TORQUE_REQUEST` (0.25 Nm/LSB, offset -500) and `GR_MAX_REQ` (bits 32..35,
+0..15). `GR_MAX_REQ` is not exposed in `CarState`, so decode it from the bus-2
+`0x99` raw frames.
+
+1. Park/verify stock ACC mode: disable openpilot longitudinal (`alphaLongitudinal`
+   off or openpilot off), start stock ACC, confirm bus-2 `DAS_3` has `ACC_ACTIVE=1`
+   and both `ENGINE_TORQUE_REQUEST` and `GR_MAX_REQ` decode cleanly.
+2. Drive one sustained highway climb at steady stock ACC set speed with no lead,
+   brake, or driver torque; hold the same lane/gear until the truck downshifts or
+   reaches steady climb speed. Note the start/end timestamps.
+3. Pull the rlog and decode all bus-2 `0x99` `DAS_3` frames: record maximum
+   `ENGINE_TORQUE_REQUEST` (not clipped to 320 by our controller), any nonzero
+   `GR_MAX_REQ` and gear/speed at that moment, and verify counter/checksum health.
+   Keep `chrysler.h` unchanged until this factory data is reviewed.
 
 ## Signal/precondition audit
 

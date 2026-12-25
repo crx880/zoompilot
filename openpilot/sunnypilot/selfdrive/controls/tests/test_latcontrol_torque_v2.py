@@ -12,6 +12,8 @@ See the LICENSE.md file in the root directory for more details.
 
 import itertools
 import math
+
+import numpy as np
 from collections import deque
 
 import pytest
@@ -21,7 +23,9 @@ from openpilot.sunnypilot.selfdrive.controls.lib import latcontrol_torque_v2 as 
 from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_ext_zp import (
   OVERRIDE_RELEASE_FALLBACK_STEP,
   OVERRIDE_RELEASE_RAMP_S,
+  OVERRIDE_RELEASE_RATE_FRACTION,
 )
+from opendbc.sunnypilot.car.lateral_tune import get_steer_slew_schedule
 from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_v2 import (
   LatControlTorque as LatControlTorqueV2,
   get_center_chatter_jerk_deadzone,
@@ -30,7 +34,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_v2 import (
   STEER_RELEASE_I_DECAY,
 )
 from openpilot.sunnypilot.selfdrive.controls.lib.tests.torque_harness import (
-  DELAY_FRAMES, DT, FRICTION, LAF, LAT_DELAY, LP, VM, make_cs, make_lac, step,
+  DELAY_FRAMES, DT, FRICTION, LAF, LAT_DELAY, LP, VM, make_cp, make_cs, make_lac, step,
 )
 
 
@@ -386,4 +390,29 @@ class TestOverrideReleaseTorqueRamp:
       outputs.append(step(v2, make_cs(15.0, pressed=False), desired).output)
     deltas = [abs(outputs[0])] + [abs(b - a) for a, b in itertools.pairwise(outputs)]
     assert max(deltas[:10]) <= OVERRIDE_RELEASE_FALLBACK_STEP + 1e-6
+    assert abs(outputs[-1]) > abs(outputs[0])
+
+
+class TestRamReleaseSlewRamp:
+  def test_ram_release_ramp_is_075x_slew_for_022s_and_never_exceeds_max_rate(self, params):
+    ram_cp = make_cp(brand="chrysler", fingerprint="RAM_1500_5TH_GEN")
+    v2 = make_lac(LatControlTorqueV2, cp=ram_cp)
+    for _ in range(DELAY_FRAMES + 10):
+      step(v2, make_cs(15.0), 0.0, active=False)
+    for _ in range(10):
+      step(v2, make_cs(15.0, pressed=True), 0.0)
+    desired = 1.2 / 15.0 ** 2
+    outputs = []
+    for _ in range(80):
+      outputs.append(step(v2, make_cs(15.0, pressed=False), desired).output)
+    deltas = [abs(outputs[0])] + [abs(b - a) for a, b in itertools.pairwise(outputs)]
+    bp, up, _ = get_steer_slew_schedule(ram_cp)
+    full_step = float(np.interp(15.0, bp, up)) * (DT / 0.02)
+    ramp_step = full_step * OVERRIDE_RELEASE_RATE_FRACTION
+    ramp_frames = int(round(OVERRIDE_RELEASE_RAMP_S / DT))
+    assert OVERRIDE_RELEASE_RAMP_S == pytest.approx(0.22)
+    assert OVERRIDE_RELEASE_RATE_FRACTION == pytest.approx(0.75)
+    assert max(deltas[:ramp_frames]) <= ramp_step + 1e-6
+    assert max(deltas) <= full_step + 1e-6
+    assert deltas[0] == pytest.approx(ramp_step, abs=1e-6)
     assert abs(outputs[-1]) > abs(outputs[0])

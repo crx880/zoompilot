@@ -27,8 +27,12 @@ VM = SimpleNamespace(calc_curvature=lambda angle_rad, v_ego, roll: math.degrees(
 LP = SimpleNamespace(angleOffsetDeg=0.0, roll=0.0)
 
 
-def make_cp(mazda=False, friction=0.0):
+def make_cp(mazda=False, friction=0.0, brand="", fingerprint=""):
   CP = car.CarParams.new_message(steerControlType="torque", steerLimitTimer=0.4)
+  if brand:
+    CP.brand = brand
+  if fingerprint:
+    CP.carFingerprint = fingerprint
   if mazda:
     # the real CX-5 2022 platform, so the slew and rail schedules resolve from opendbc
     CP.brand = 'mazda'
@@ -48,9 +52,9 @@ def make_ci():
   return CI
 
 
-def make_lac(cls, mazda=False, friction=0.0, wheel_stop=True):
+def make_lac(cls, mazda=False, friction=0.0, wheel_stop=True, cp=None):
   """wheel_stop=False: the Mazda tune without its stop prediction, for tests of what it changes."""
-  lac = cls(make_cp(mazda, friction), custom.CarParamsSP.new_message().as_reader(), make_ci(), DT)
+  lac = cls(cp or make_cp(mazda, friction), custom.CarParamsSP.new_message().as_reader(), make_ci(), DT)
   if not wheel_stop:
     lac.extension._wheel_stop = None
   return lac

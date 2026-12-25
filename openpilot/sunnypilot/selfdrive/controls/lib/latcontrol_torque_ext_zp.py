@@ -15,11 +15,12 @@ from opendbc.sunnypilot.car.lateral_tune import get_low_speed_kp_scale, get_stee
 TARGET_RATE_TAU = 0.1
 
 # After the driver releases steering override, ramp the commanded torque in gently instead of
-# handing the lateral controller's full correction back in one frame. The ramp is bounded by
-# half the car's own carcontroller slew (RAM DT: 3 Nm per 20 ms vs chrysler.h max_rate=6) and
-# only shapes the command; carcontroller safety rate/torque limits remain authoritative.
-OVERRIDE_RELEASE_RAMP_S = 0.5
-OVERRIDE_RELEASE_RATE_FRACTION = 0.5
+# handing the lateral controller's full correction back in one frame. The 0.22 s ramp uses
+# 0.75x the car's own carcontroller slew (RAM DT: 4.5 Nm per 20 ms vs chrysler.h max_rate=6),
+# then settles at the full allowed slew until caught up. It only shapes the command; the
+# carcontroller safety rate/torque limits remain authoritative.
+OVERRIDE_RELEASE_RAMP_S = 0.22
+OVERRIDE_RELEASE_RATE_FRACTION = 0.75
 OVERRIDE_RELEASE_FALLBACK_STEP = 0.005
 
 
@@ -85,6 +86,7 @@ class LatControlTorqueExtZP:
     self._release_slew_schedule = get_steer_slew_schedule(CP)
     self._release_prev_pressed = False
     self._release_ramp_frames = 0
+    self._release_settling = False
     self._release_last_torque = 0.0
 
   def apply_override_release_torque_ramp(self, CS, output_torque: float) -> float:
@@ -92,21 +94,27 @@ class LatControlTorqueExtZP:
     pressed = bool(CS.steeringPressed)
     if pressed:
       self._release_ramp_frames = 0
+      self._release_settling = False
     elif self._release_prev_pressed:
       self._release_ramp_frames = max(1, int(round(OVERRIDE_RELEASE_RAMP_S / self.lac_torque.dt)))
+      self._release_settling = True
     elif self._release_ramp_frames > 0:
       self._release_ramp_frames -= 1
 
-    if self._release_ramp_frames > 0:
+    if self._release_ramp_frames > 0 or self._release_settling:
       if self._release_slew_schedule is not None:
         bp, up, _down = self._release_slew_schedule
-        max_step = float(np.interp(CS.vEgo, bp, up)) * OVERRIDE_RELEASE_RATE_FRACTION * (self.lac_torque.dt / 0.02)
+        base_step = float(np.interp(CS.vEgo, bp, up)) * (self.lac_torque.dt / 0.02)
       else:
-        max_step = OVERRIDE_RELEASE_FALLBACK_STEP * (self.lac_torque.dt / 0.01)
-      max_step = max(max_step, 1e-6)
-      output_torque = float(np.clip(output_torque,
-                                    self._release_last_torque - max_step,
-                                    self._release_last_torque + max_step))
+        base_step = OVERRIDE_RELEASE_FALLBACK_STEP * (self.lac_torque.dt / 0.01)
+      fraction = OVERRIDE_RELEASE_RATE_FRACTION if self._release_ramp_frames > 0 else 1.0
+      max_step = max(base_step * fraction, 1e-6)
+      clamped_torque = float(np.clip(output_torque,
+                                      self._release_last_torque - max_step,
+                                      self._release_last_torque + max_step))
+      if self._release_ramp_frames == 0 and abs(clamped_torque - output_torque) <= 1e-9:
+        self._release_settling = False
+      output_torque = clamped_torque
 
     self._release_last_torque = float(output_torque)
     self._release_prev_pressed = pressed
