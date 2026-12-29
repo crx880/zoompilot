@@ -196,6 +196,10 @@ class MiciHomeLayout(Widget):
     elif self._on_settings_click:
       self._on_settings_click()
 
+  def _version_text_right_reserve(self) -> float:
+    """Width on the version row kept clear for a subclass's home-screen control."""
+    return 0.0
+
   def _get_version_text(self) -> tuple[str, str, str, str] | None:
     version = ui_state.params.get("Version")
     branch = ui_state.params.get("GitBranch")
@@ -242,7 +246,8 @@ class MiciHomeLayout(Widget):
       self._date_label.set_position(version_pos.x + self._version_label.text_width + 10, version_pos.y)
       self._date_label.render()
 
-      self._branch_label.set_max_width(gui_app.width - self._version_label.text_width - self._date_label.text_width - 32)
+      self._branch_label.set_max_width(max(1, int(gui_app.width - self._version_label.text_width - self._date_label.text_width -
+                                                    32 - self._version_text_right_reserve())))
       self._branch_label.set_text(" " + ("release" if release_branch else self._version_text[1]))
       self._branch_label.set_position(version_pos.x + self._version_label.text_width + self._date_label.text_width + 20, version_pos.y)
       self._branch_label.render()
